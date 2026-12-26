@@ -3,15 +3,15 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 RATTLE_OPT="$REPO_ROOT/rattle_opt"
-RATTLE_DSP="${RATTLE_DSP:-/home/offlineartisan/rattle}"
+RATTLE_DSP="${RATTLE_DSP:-${RATTLE_DSP:-$HOME/rattle}}"
 CACHE="${RATTLE_BAZEL_DISK_CACHE:-$HOME/.cache/rattle-bazel-disk-cache}"
 
 echo "==> 1. Rattle proof tests (dsp_core, base, opt) & bridge build"
 (
     cd "$RATTLE_OPT"
-    bazel test --nocache_test_results --disk_cache="$CACHE" \
+    bazel test --override_module=rattle="${RATTLE_DSP:-$HOME/rattle}/rattle" --override_module=rattle_dsp_proofs="${RATTLE_DSP:-$HOME/rattle}/proofs" --nocache_test_results --disk_cache="$CACHE" \
         @rattle_dsp_proofs//dsp_core:dsp_core_test //base/... //opt/...
-    bazel build --disk_cache="$CACHE" //:ndarray_bridge //:libndarray_rattle.so
+    bazel build --override_module=rattle="${RATTLE_DSP:-$HOME/rattle}/rattle" --override_module=rattle_dsp_proofs="${RATTLE_DSP:-$HOME/rattle}/proofs" --disk_cache="$CACHE" //:ndarray_bridge //:libndarray_rattle.so
     mkdir -p build
     cp -f bazel-bin/libndarray_rattle.so build/libndarray_rattle.so
 )
