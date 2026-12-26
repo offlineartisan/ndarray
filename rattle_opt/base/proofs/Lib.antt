@@ -1,0 +1,220 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.dsp_core.specs.Dot use dot_seq_q, fir_mac32, fir_mac64
+from Rattle.dsp_core.specs.Lanes use lane_f32, lane_f64
+from Rattle.dsp_core.specs.Lemmas.Canon use add-canon-l, add-canon-r, canon
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use elem_lane_f32
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use elem_lane_f64
+from Rattle.ndarray_base.crate.needs use
+    dot_f32_base-tail-init-goal, dot_f32_base-tail-preserved-goal,
+    dot_f32_base-unroll-preserved-goal, dot_f64_base-tail-init-goal,
+    dot_f64_base-tail-preserved-goal, dot_f64_base-unroll-preserved-goal
+from Rattle.ndarray_base.specs use
+    dot8_lane_f32, dot8_lane_f64, dot8_lane_q, dot8_reduce_f32, dot8_reduce_f64, dot8_reduce_q,
+    dot_tail_eq_seq_q, dot_tail_f32, dot_tail_f64, dot_tail_q, unrolled_dot_q
+from RattleFloats.Solve.Rat use alike, atom, ring
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use Float, binary32, binary64, canonicalize
+from native.List use get_elem?
+from reals.Rational.Rat use ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from std.List use List
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, canon, elem_lane_f64, elem_lane_f32)
+
+-- Helper: one `fir_mac64` step preserving canonicalization.
+pub fir_mac64_step :
+    (xs ys : List Float) (acc acc_spec x y res : Float) (idx k : ℕ)
+    → k ≡ idx
+    → canonicalize acc ≡ acc_spec
+    → get_elem? xs idx ≡ some x
+    → get_elem? ys idx ≡ some y
+    → canonicalize res ≡ add binary64 acc (mul binary64 x y)
+    → canonicalize res ≡ fir_mac64 acc_spec (lane_f64 xs k) (lane_f64 ys k)
+fir_mac64_step xs ys acc acc_spec x y res idx k eq_idx eq_acc gx gy eq_res =
+    let hx = elem_lane_f64 xs idx k x eq_idx gx in
+    let hy = elem_lane_f64 ys idx k y eq_idx gy in
+    let hc = add-canon-l binary64 acc (mul binary64 x y) in
+    grind_qf only (eq_res, hc, eq_acc, hx, hy)
+
+-- Helper: one `fir_mac32` step preserving canonicalization.
+pub fir_mac32_step :
+    (xs ys : List Float) (acc acc_spec x y res : Float) (idx k : ℕ)
+    → k ≡ idx
+    → canonicalize acc ≡ acc_spec
+    → get_elem? xs idx ≡ some x
+    → get_elem? ys idx ≡ some y
+    → canonicalize res ≡ add binary32 acc (mul binary32 x y)
+    → canonicalize res ≡ fir_mac32 acc_spec (lane_f32 xs k) (lane_f32 ys k)
+fir_mac32_step xs ys acc acc_spec x y res idx k eq_idx eq_acc gx gy eq_res =
+    let hx = elem_lane_f32 xs idx k x eq_idx gx in
+    let hy = elem_lane_f32 ys idx k y eq_idx gy in
+    let hc = add-canon-l binary32 acc (mul binary32 x y) in
+    grind_qf only (eq_res, hc, eq_acc, hx, hy)
+
+pub dot_f64_base-unroll-preserved {𝓁} : dot_f64_base-unroll-preserved-goal {𝓁}
+dot_f64_base-unroll-preserved known =
+    let b = known.unroll.i / 8 in
+    let step_b : suc b ≡ known.i.result / 8 = omega in
+    let inv = known.unroll.invariant in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let h0 = subst (λ m. canonicalize known.fir_mac64-p0.result ≡ dot8_lane_f64 xs ys 0 m) step_b
+        (fir_mac64_step xs ys known.unroll.p0 (dot8_lane_f64 xs ys 0 b) known.element-xs.value known.element-ys.value known.fir_mac64-p0.result known.unroll.i (b * 8 + 0) omega inv.2 known.element-xs.is known.element-ys.is known.fir_mac64-p0.ensures.value) in
+    let h1 = subst (λ m. canonicalize known.fir_mac64-p1.result ≡ dot8_lane_f64 xs ys 1 m) step_b
+        (fir_mac64_step xs ys known.unroll.p1 (dot8_lane_f64 xs ys 1 b) known.element-xs-2.value known.element-ys-2.value known.fir_mac64-p1.result (known.unroll.i + 1) (b * 8 + 1) omega inv.3 known.element-xs-2.is known.element-ys-2.is known.fir_mac64-p1.ensures.value) in
+    let h2 = subst (λ m. canonicalize known.fir_mac64-p2.result ≡ dot8_lane_f64 xs ys 2 m) step_b
+        (fir_mac64_step xs ys known.unroll.p2 (dot8_lane_f64 xs ys 2 b) known.element-xs-3.value known.element-ys-3.value known.fir_mac64-p2.result (known.unroll.i + 2) (b * 8 + 2) omega inv.4 known.element-xs-3.is known.element-ys-3.is known.fir_mac64-p2.ensures.value) in
+    let h3 = subst (λ m. canonicalize known.fir_mac64-p3.result ≡ dot8_lane_f64 xs ys 3 m) step_b
+        (fir_mac64_step xs ys known.unroll.p3 (dot8_lane_f64 xs ys 3 b) known.element-xs-4.value known.element-ys-4.value known.fir_mac64-p3.result (known.unroll.i + 3) (b * 8 + 3) omega inv.5 known.element-xs-4.is known.element-ys-4.is known.fir_mac64-p3.ensures.value) in
+    let h4 = subst (λ m. canonicalize known.fir_mac64-p4.result ≡ dot8_lane_f64 xs ys 4 m) step_b
+        (fir_mac64_step xs ys known.unroll.p4 (dot8_lane_f64 xs ys 4 b) known.element-xs-5.value known.element-ys-5.value known.fir_mac64-p4.result (known.unroll.i + 4) (b * 8 + 4) omega inv.6 known.element-xs-5.is known.element-ys-5.is known.fir_mac64-p4.ensures.value) in
+    let h5 = subst (λ m. canonicalize known.fir_mac64-p5.result ≡ dot8_lane_f64 xs ys 5 m) step_b
+        (fir_mac64_step xs ys known.unroll.p5 (dot8_lane_f64 xs ys 5 b) known.element-xs-6.value known.element-ys-6.value known.fir_mac64-p5.result (known.unroll.i + 5) (b * 8 + 5) omega inv.7 known.element-xs-6.is known.element-ys-6.is known.fir_mac64-p5.ensures.value) in
+    let h6 = subst (λ m. canonicalize known.fir_mac64-p6.result ≡ dot8_lane_f64 xs ys 6 m) step_b
+        (fir_mac64_step xs ys known.unroll.p6 (dot8_lane_f64 xs ys 6 b) known.element-xs-7.value known.element-ys-7.value known.fir_mac64-p6.result (known.unroll.i + 6) (b * 8 + 6) omega inv.8 known.element-xs-7.is known.element-ys-7.is known.fir_mac64-p6.ensures.value) in
+    let h7 = subst (λ m. canonicalize known.fir_mac64-p7.result ≡ dot8_lane_f64 xs ys 7 m) step_b
+        (fir_mac64_step xs ys known.unroll.p7 (dot8_lane_f64 xs ys 7 b) known.element-xs-8.value known.element-ys-8.value known.fir_mac64-p7.result (known.unroll.i + 7) (b * 8 + 7) omega inv.9 known.element-xs-8.is known.element-ys-8.is known.fir_mac64-p7.ensures.value) in
+    (omega, omega, h0, h1, h2, h3, h4, h5, h6, h7)
+
+pub dot_f64_base-tail-init {𝓁} : dot_f64_base-tail-init-goal {𝓁}
+dot_f64_base-tail-init known =
+    let inv = known.unroll.invariant in
+    let b_eq : known.unroll.i / 8 ≡ known.args.n / 8 = omega in
+    let zero_k : zero ≡ known.unroll.i - (known.args.n / 8) * 8 = omega in
+    let hsum : canonicalize known.add64-sum-4.result ≡ dot8_reduce_f64 known.args.xs.now known.args.ys.now (known.unroll.i / 8) =
+        grind only
+            ( canon, inv.2, inv.3, inv.4, inv.5, inv.6, inv.7, inv.8, inv.9
+            , known.add64.ensures.value, known.add64-sum.ensures.value
+            , known.add64-2.ensures.value, known.add64-sum-2.ensures.value
+            , known.add64-3.ensures.value, known.add64-sum-3.ensures.value
+            , known.add64-4.ensures.value, known.add64-sum-4.ensures.value ) in
+    let hsum_n = subst (λ m. canonicalize known.add64-sum-4.result ≡ dot8_reduce_f64 known.args.xs.now known.args.ys.now m) b_eq hsum in
+    let htail = subst (λ k. canonicalize known.add64-sum-4.result ≡ dot_tail_f64 (dot8_reduce_f64 known.args.xs.now known.args.ys.now (known.args.n / 8)) known.args.xs.now known.args.ys.now ((known.args.n / 8) * 8) k) zero_k hsum_n in
+    (omega, omega, htail)
+
+pub dot_f64_base-tail-preserved {𝓁} : dot_f64_base-tail-preserved-goal {𝓁}
+dot_f64_base-tail-preserved known =
+    let b = known.args.n / 8 in
+    let k = known.tail.i - b * 8 in
+    let step_k : suc k ≡ known.i.result - b * 8 = omega in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let hstep = fir_mac64_step xs ys known.tail.sum (dot_tail_f64 (dot8_reduce_f64 xs ys b) xs ys (b * 8) k) known.element-xs.value known.element-ys.value known.fir_mac64-sum.result known.tail.i (b * 8 + k) omega known.tail.invariant.2 known.element-xs.is known.element-ys.is known.fir_mac64-sum.ensures.value in
+    let hfin = subst (λ m. canonicalize known.fir_mac64-sum.result ≡ dot_tail_f64 (dot8_reduce_f64 xs ys b) xs ys (b * 8) m) step_k hstep in
+    (omega, omega, hfin)
+
+pub dot_f32_base-unroll-preserved {𝓁} : dot_f32_base-unroll-preserved-goal {𝓁}
+dot_f32_base-unroll-preserved known =
+    let b = known.unroll.i / 8 in
+    let step_b : suc b ≡ known.i.result / 8 = omega in
+    let inv = known.unroll.invariant in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let h0 = subst (λ m. canonicalize known.fir_mac32-p0.result ≡ dot8_lane_f32 xs ys 0 m) step_b
+        (fir_mac32_step xs ys known.unroll.p0 (dot8_lane_f32 xs ys 0 b) known.element-xs.value known.element-ys.value known.fir_mac32-p0.result known.unroll.i (b * 8 + 0) omega inv.2 known.element-xs.is known.element-ys.is known.fir_mac32-p0.ensures.value) in
+    let h1 = subst (λ m. canonicalize known.fir_mac32-p1.result ≡ dot8_lane_f32 xs ys 1 m) step_b
+        (fir_mac32_step xs ys known.unroll.p1 (dot8_lane_f32 xs ys 1 b) known.element-xs-2.value known.element-ys-2.value known.fir_mac32-p1.result (known.unroll.i + 1) (b * 8 + 1) omega inv.3 known.element-xs-2.is known.element-ys-2.is known.fir_mac32-p1.ensures.value) in
+    let h2 = subst (λ m. canonicalize known.fir_mac32-p2.result ≡ dot8_lane_f32 xs ys 2 m) step_b
+        (fir_mac32_step xs ys known.unroll.p2 (dot8_lane_f32 xs ys 2 b) known.element-xs-3.value known.element-ys-3.value known.fir_mac32-p2.result (known.unroll.i + 2) (b * 8 + 2) omega inv.4 known.element-xs-3.is known.element-ys-3.is known.fir_mac32-p2.ensures.value) in
+    let h3 = subst (λ m. canonicalize known.fir_mac32-p3.result ≡ dot8_lane_f32 xs ys 3 m) step_b
+        (fir_mac32_step xs ys known.unroll.p3 (dot8_lane_f32 xs ys 3 b) known.element-xs-4.value known.element-ys-4.value known.fir_mac32-p3.result (known.unroll.i + 3) (b * 8 + 3) omega inv.5 known.element-xs-4.is known.element-ys-4.is known.fir_mac32-p3.ensures.value) in
+    let h4 = subst (λ m. canonicalize known.fir_mac32-p4.result ≡ dot8_lane_f32 xs ys 4 m) step_b
+        (fir_mac32_step xs ys known.unroll.p4 (dot8_lane_f32 xs ys 4 b) known.element-xs-5.value known.element-ys-5.value known.fir_mac32-p4.result (known.unroll.i + 4) (b * 8 + 4) omega inv.6 known.element-xs-5.is known.element-ys-5.is known.fir_mac32-p4.ensures.value) in
+    let h5 = subst (λ m. canonicalize known.fir_mac32-p5.result ≡ dot8_lane_f32 xs ys 5 m) step_b
+        (fir_mac32_step xs ys known.unroll.p5 (dot8_lane_f32 xs ys 5 b) known.element-xs-6.value known.element-ys-6.value known.fir_mac32-p5.result (known.unroll.i + 5) (b * 8 + 5) omega inv.7 known.element-xs-6.is known.element-ys-6.is known.fir_mac32-p5.ensures.value) in
+    let h6 = subst (λ m. canonicalize known.fir_mac32-p6.result ≡ dot8_lane_f32 xs ys 6 m) step_b
+        (fir_mac32_step xs ys known.unroll.p6 (dot8_lane_f32 xs ys 6 b) known.element-xs-7.value known.element-ys-7.value known.fir_mac32-p6.result (known.unroll.i + 6) (b * 8 + 6) omega inv.8 known.element-xs-7.is known.element-ys-7.is known.fir_mac32-p6.ensures.value) in
+    let h7 = subst (λ m. canonicalize known.fir_mac32-p7.result ≡ dot8_lane_f32 xs ys 7 m) step_b
+        (fir_mac32_step xs ys known.unroll.p7 (dot8_lane_f32 xs ys 7 b) known.element-xs-8.value known.element-ys-8.value known.fir_mac32-p7.result (known.unroll.i + 7) (b * 8 + 7) omega inv.9 known.element-xs-8.is known.element-ys-8.is known.fir_mac32-p7.ensures.value) in
+    (omega, omega, h0, h1, h2, h3, h4, h5, h6, h7)
+
+pub dot_f32_base-tail-init {𝓁} : dot_f32_base-tail-init-goal {𝓁}
+dot_f32_base-tail-init known =
+    let inv = known.unroll.invariant in
+    let b_eq : known.unroll.i / 8 ≡ known.args.n / 8 = omega in
+    let zero_k : zero ≡ known.unroll.i - (known.args.n / 8) * 8 = omega in
+    let hsum : canonicalize known.add32-sum-4.result ≡ dot8_reduce_f32 known.args.xs.now known.args.ys.now (known.unroll.i / 8) =
+        grind only
+            ( canon, inv.2, inv.3, inv.4, inv.5, inv.6, inv.7, inv.8, inv.9
+            , known.add32.ensures.value, known.add32-sum.ensures.value
+            , known.add32-2.ensures.value, known.add32-sum-2.ensures.value
+            , known.add32-3.ensures.value, known.add32-sum-3.ensures.value
+            , known.add32-4.ensures.value, known.add32-sum-4.ensures.value ) in
+    let hsum_n = subst (λ m. canonicalize known.add32-sum-4.result ≡ dot8_reduce_f32 known.args.xs.now known.args.ys.now m) b_eq hsum in
+    let htail = subst (λ k. canonicalize known.add32-sum-4.result ≡ dot_tail_f32 (dot8_reduce_f32 known.args.xs.now known.args.ys.now (known.args.n / 8)) known.args.xs.now known.args.ys.now ((known.args.n / 8) * 8) k) zero_k hsum_n in
+    (omega, omega, htail)
+
+pub dot_f32_base-tail-preserved {𝓁} : dot_f32_base-tail-preserved-goal {𝓁}
+dot_f32_base-tail-preserved known =
+    let b = known.args.n / 8 in
+    let k = known.tail.i - b * 8 in
+    let step_k : suc k ≡ known.i.result - b * 8 = omega in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let hstep = fir_mac32_step xs ys known.tail.sum (dot_tail_f32 (dot8_reduce_f32 xs ys b) xs ys (b * 8) k) known.element-xs.value known.element-ys.value known.fir_mac32-sum.result known.tail.i (b * 8 + k) omega known.tail.invariant.2 known.element-xs.is known.element-ys.is known.fir_mac32-sum.ensures.value in
+    let hfin = subst (λ m. canonicalize known.fir_mac32-sum.result ≡ dot_tail_f32 (dot8_reduce_f32 xs ys b) xs ys (b * 8) m) step_k hstep in
+    (omega, omega, hfin)
+
+-- Exact rational (ℚ) equivalence: 8-way unrolled + tail accumulation equals `dsp_core.dot_seq_q`.
+pub dot8_reduce_eq_seq_q :
+    (x y : ℕ → ℚ) (b : ℕ)
+    → dot8_reduce_q x y b ≡ dot_seq_q x y (b * 8)
+dot8_reduce_eq_seq_q x y zero = ring (reify atom) unfold alike in tt
+dot8_reduce_eq_seq_q x y (suc b) =
+    let ih = dot8_reduce_eq_seq_q x y b in
+    let h0 : b * 8 + 0 ≡ b * 8 = omega in
+    let h1 : b * 8 + 1 ≡ suc (b * 8) = omega in
+    let h2 : b * 8 + 2 ≡ suc (suc (b * 8)) = omega in
+    let h3 : b * 8 + 3 ≡ suc (suc (suc (b * 8))) = omega in
+    let h4 : b * 8 + 4 ≡ suc (suc (suc (suc (b * 8)))) = omega in
+    let h5 : b * 8 + 5 ≡ suc (suc (suc (suc (suc (b * 8))))) = omega in
+    let h6 : b * 8 + 6 ≡ suc (suc (suc (suc (suc (suc (b * 8)))))) = omega in
+    let h7 : b * 8 + 7 ≡ suc (suc (suc (suc (suc (suc (suc (b * 8))))))) = omega in
+    let h8 : suc b * 8 ≡ suc (suc (suc (suc (suc (suc (suc (suc (b * 8)))))))) = omega in
+    let step : dot8_reduce_q x y (suc b)
+               ≡ ((((((((dot8_reduce_q x y b
+                         +ℚ x (b * 8 + 0) *ℚ y (b * 8 + 0))
+                        +ℚ x (b * 8 + 1) *ℚ y (b * 8 + 1))
+                       +ℚ x (b * 8 + 2) *ℚ y (b * 8 + 2))
+                      +ℚ x (b * 8 + 3) *ℚ y (b * 8 + 3))
+                     +ℚ x (b * 8 + 4) *ℚ y (b * 8 + 4))
+                    +ℚ x (b * 8 + 5) *ℚ y (b * 8 + 5))
+                   +ℚ x (b * 8 + 6) *ℚ y (b * 8 + 6))
+                  +ℚ x (b * 8 + 7) *ℚ y (b * 8 + 7)) =
+        ring (reify atom) unfold alike in tt in
+    step
+    ∙ ap (λ acc. ((((((((acc
+                         +ℚ x (b * 8 + 0) *ℚ y (b * 8 + 0))
+                        +ℚ x (b * 8 + 1) *ℚ y (b * 8 + 1))
+                       +ℚ x (b * 8 + 2) *ℚ y (b * 8 + 2))
+                      +ℚ x (b * 8 + 3) *ℚ y (b * 8 + 3))
+                     +ℚ x (b * 8 + 4) *ℚ y (b * 8 + 4))
+                    +ℚ x (b * 8 + 5) *ℚ y (b * 8 + 5))
+                   +ℚ x (b * 8 + 6) *ℚ y (b * 8 + 6))
+                  +ℚ x (b * 8 + 7) *ℚ y (b * 8 + 7))) ih
+    ∙ (λ j. ((((((((dot_seq_q x y (b * 8)
+                    +ℚ x (h0 j) *ℚ y (h0 j))
+                   +ℚ x (h1 j) *ℚ y (h1 j))
+                  +ℚ x (h2 j) *ℚ y (h2 j))
+                 +ℚ x (h3 j) *ℚ y (h3 j))
+                +ℚ x (h4 j) *ℚ y (h4 j))
+               +ℚ x (h5 j) *ℚ y (h5 j))
+              +ℚ x (h6 j) *ℚ y (h6 j))
+             +ℚ x (h7 j) *ℚ y (h7 j)))
+    ∙ sym (ap (dot_seq_q x y) h8)
+
+pub unrolled_dot_eq_seq_q :
+    (x y : ℕ → ℚ) (n : ℕ)
+    → unrolled_dot_q x y n ≡ dot_seq_q x y n
+unrolled_dot_eq_seq_q x y n =
+    let b = n / 8 in
+    let r = n % 8 in
+    let hr : b * 8 + r ≡ n = omega in
+    ap (λ acc. dot_tail_q acc x y (b * 8) r) (dot8_reduce_eq_seq_q x y b)
+    ∙ dot_tail_eq_seq_q x y (b * 8) r
+    ∙ ap (dot_seq_q x y) hr

@@ -1,0 +1,108 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Baseline scalar 8-way unrolled dot product modeling `ndarray::numeric_util::unrolled_dot`.
+//! Reuses `@rattle_dsp_proofs//dsp_core::{add32, add64, fir_mac32, fir_mac64}` and
+//! `dsp_core::specs::Dot::dot_seq_q` (0 duplicates).
+
+use dsp_core::{add32, add64, fir_mac32, fir_mac64};
+
+ghost { from RattleIeee.Float use canonicalize };
+
+/// Exact 8-way unrolled scalar `f64` dot product matching `ndarray::numeric_util::unrolled_dot`.
+#[inline(never)]
+pub fn dot_f64_base(xs: &[f64], ys: &[f64], n: usize) -> f64
+    requires { (n ≤ length xs.now) × (n ≤ length ys.now) }
+    ensures { canonicalize result ≡ specs.unrolled_dot_f64 xs.now ys.now n }
+{
+    let mut p0: f64 = 0.0;
+    let mut p1: f64 = 0.0;
+    let mut p2: f64 = 0.0;
+    let mut p3: f64 = 0.0;
+    let mut p4: f64 = 0.0;
+    let mut p5: f64 = 0.0;
+    let mut p6: f64 = 0.0;
+    let mut p7: f64 = 0.0;
+
+    let mut i: usize = 0;
+    'unroll: while n - i >= 8 {
+        p0 = fir_mac64(p0, xs[i], ys[i]);
+        p1 = fir_mac64(p1, xs[i + 1], ys[i + 1]);
+        p2 = fir_mac64(p2, xs[i + 2], ys[i + 2]);
+        p3 = fir_mac64(p3, xs[i + 3], ys[i + 3]);
+        p4 = fir_mac64(p4, xs[i + 4], ys[i + 4]);
+        p5 = fir_mac64(p5, xs[i + 5], ys[i + 5]);
+        p6 = fir_mac64(p6, xs[i + 6], ys[i + 6]);
+        p7 = fir_mac64(p7, xs[i + 7], ys[i + 7]);
+        i += 8;
+    }
+
+    let mut sum: f64 = 0.0;
+    sum = add64(sum, add64(p0, p4));
+    sum = add64(sum, add64(p1, p5));
+    sum = add64(sum, add64(p2, p6));
+    sum = add64(sum, add64(p3, p7));
+
+    'tail: while i < n {
+        sum = fir_mac64(sum, xs[i], ys[i]);
+        i += 1;
+    }
+    sum
+}
+
+/// Exact 8-way unrolled scalar `f32` dot product matching `ndarray::numeric_util::unrolled_dot`.
+#[inline(never)]
+pub fn dot_f32_base(xs: &[f32], ys: &[f32], n: usize) -> f32
+    requires { (n ≤ length xs.now) × (n ≤ length ys.now) }
+    ensures { canonicalize result ≡ specs.unrolled_dot_f32 xs.now ys.now n }
+{
+    let mut p0: f32 = 0.0;
+    let mut p1: f32 = 0.0;
+    let mut p2: f32 = 0.0;
+    let mut p3: f32 = 0.0;
+    let mut p4: f32 = 0.0;
+    let mut p5: f32 = 0.0;
+    let mut p6: f32 = 0.0;
+    let mut p7: f32 = 0.0;
+
+    let mut i: usize = 0;
+    'unroll: while n - i >= 8 {
+        p0 = fir_mac32(p0, xs[i], ys[i]);
+        p1 = fir_mac32(p1, xs[i + 1], ys[i + 1]);
+        p2 = fir_mac32(p2, xs[i + 2], ys[i + 2]);
+        p3 = fir_mac32(p3, xs[i + 3], ys[i + 3]);
+        p4 = fir_mac32(p4, xs[i + 4], ys[i + 4]);
+        p5 = fir_mac32(p5, xs[i + 5], ys[i + 5]);
+        p6 = fir_mac32(p6, xs[i + 6], ys[i + 6]);
+        p7 = fir_mac32(p7, xs[i + 7], ys[i + 7]);
+        i += 8;
+    }
+
+    let mut sum: f32 = 0.0;
+    sum = add32(sum, add32(p0, p4));
+    sum = add32(sum, add32(p1, p5));
+    sum = add32(sum, add32(p2, p6));
+    sum = add32(sum, add32(p3, p7));
+
+    'tail: while i < n {
+        sum = fir_mac32(sum, xs[i], ys[i]);
+        i += 1;
+    }
+    sum
+}
+
+#[test]
+#[unconfined]
+fn test_dot_base_smoke() {
+    let xs64: [f64; 10] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let ys64: [f64; 10] = [10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0];
+    let d64 = dot_f64_base(&xs64, &ys64, 10);
+    assert!(d64 == 220.0);
+    assert!(dot_f64_base(&xs64, &ys64, 0) == 0.0);
+
+    let xs32: [f32; 10] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let ys32: [f32; 10] = [10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0];
+    let d32 = dot_f32_base(&xs32, &ys32, 10);
+    assert!(d32 == 220.0);
+    assert!(dot_f32_base(&xs32, &ys32, 0) == 0.0);
+}

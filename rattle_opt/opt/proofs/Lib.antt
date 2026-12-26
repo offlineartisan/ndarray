@@ -1,0 +1,403 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.dsp_core.specs.Dot use dot4_fma64, dot_lane4_q, dot_seq_q, fir_mac_fma32, fir_mac_fma64
+from Rattle.dsp_core.specs.Lanes use clane_f32, clane_f64, lane_f32, lane_f64
+from Rattle.dsp_core.specs.Lemmas.Canon use canon, fma-canon-c
+from Rattle.dsp_core.specs.Lemmas.DotAlgebra use dot_4way_assoc_q, dot_4way_eq_seq_q
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use atom as ratom, follows, linear, ◌&◌, ◌≤±◌
+from Rattle.dsp_core.specs.Lemmas.Estimate use add as est_add, add_product, check, given, mul as est_mul
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-of-canon, Near-self, ulp
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use elem_lane_f32, simd_add_cc, splat_lane_eq
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use elem_lane_f64, simd_add64_cc
+from Rattle.ndarray_base.specs use dot_tail_eq_seq_q, dot_tail_q
+from Rattle.ndarray_opt.crate.needs use
+    dot_f32_opt-tail-init-goal, dot_f32_opt-tail-preserved-goal, dot_f32_opt-vec32-preserved-goal,
+    dot_f32_opt-vec8-init-goal, dot_f64_opt-tail-init-goal, dot_f64_opt-tail-preserved-goal,
+    dot_f64_opt-vec16-preserved-goal, dot_f64_opt-vec4-init-goal, dot_f64_opt-vec4-preserved-goal
+from Rattle.ndarray_opt.specs use
+    dot16_lane_fma64, dot16_lane_q, dot16_merged_lane_f64, dot16_merged_lane_q,
+    dot32_lane_fma32, dot32_merged_lane_f32, dot4_rem_lane_fma64, dot4_rem_lane_q,
+    dot8_rem_lane_fma32, dot_f32_hsum8, dot_f64_hsum4, dot_tail_fma32, dot_tail_fma64
+from RattleFloats.Solve.Rat use alike, atom, ring
+from RattleIeee.Arithmetic use add, mul_add
+from RattleIeee.Float use Float, binary32, binary64, canonicalize
+from native.List use get_elem?, length
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use whole, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Rational.Rat use ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from std.List use List
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic =
+    (auto, canon, elem_lane_f64, elem_lane_f32, splat_lane_eq, simd_add64_cc, simd_add_cc)
+
+-- ============================================================================
+-- Reusable step helpers for SIMD FMA & scalar FMA loops
+-- ============================================================================
+
+pub simd_fma64_step :
+    (xs ys acc xv yv res : List Float) (acc_spec : Float) (off idx l : ℕ)
+    → l < 4
+    → idx ≡ off + l
+    → clane_f64 acc l ≡ acc_spec
+    → lane_f64 xv l ≡ lane_f64 xs (off + l)
+    → lane_f64 yv l ≡ lane_f64 ys (off + l)
+    → clane_f64 res l ≡ fir_mac_fma64 (lane_f64 acc l) (lane_f64 xv l) (lane_f64 yv l)
+    → clane_f64 res l ≡ fir_mac_fma64 acc_spec (lane_f64 xs idx) (lane_f64 ys idx)
+simd_fma64_step xs ys acc xv yv res acc_spec off idx l _ eq_idx eq_acc eq_x eq_y eq_res =
+    let hc = fma-canon-c binary64 (lane_f64 xv l) (lane_f64 yv l) (lane_f64 acc l) in
+    grind_qf only (eq_res, hc, eq_acc, eq_x, eq_y, eq_idx)
+
+pub simd_fma32_step :
+    (xs ys acc xv yv res : List Float) (acc_spec : Float) (off idx l : ℕ)
+    → l < 8
+    → idx ≡ off + l
+    → clane_f32 acc l ≡ acc_spec
+    → lane_f32 xv l ≡ lane_f32 xs (off + l)
+    → lane_f32 yv l ≡ lane_f32 ys (off + l)
+    → clane_f32 res l ≡ fir_mac_fma32 (lane_f32 acc l) (lane_f32 xv l) (lane_f32 yv l)
+    → clane_f32 res l ≡ fir_mac_fma32 acc_spec (lane_f32 xs idx) (lane_f32 ys idx)
+simd_fma32_step xs ys acc xv yv res acc_spec off idx l _ eq_idx eq_acc eq_x eq_y eq_res =
+    let hc = fma-canon-c binary32 (lane_f32 xv l) (lane_f32 yv l) (lane_f32 acc l) in
+    grind_qf only (eq_res, hc, eq_acc, eq_x, eq_y, eq_idx)
+
+pub fir_mac_fma64_step :
+    (xs ys : List Float) (acc acc_spec x y res : Float) (idx k : ℕ)
+    → k ≡ idx
+    → canonicalize acc ≡ acc_spec
+    → get_elem? xs idx ≡ some x
+    → get_elem? ys idx ≡ some y
+    → canonicalize res ≡ mul_add binary64 x y acc
+    → canonicalize res ≡ fir_mac_fma64 acc_spec (lane_f64 xs k) (lane_f64 ys k)
+fir_mac_fma64_step xs ys acc acc_spec x y res idx k eq_idx eq_acc gx gy eq_res =
+    let hx = elem_lane_f64 xs idx k x eq_idx gx in
+    let hy = elem_lane_f64 ys idx k y eq_idx gy in
+    let hc = fma-canon-c binary64 x y acc in
+    grind_qf only (eq_res, hc, eq_acc, hx, hy)
+
+pub fir_mac_fma32_step :
+    (xs ys : List Float) (acc acc_spec x y res : Float) (idx k : ℕ)
+    → k ≡ idx
+    → canonicalize acc ≡ acc_spec
+    → get_elem? xs idx ≡ some x
+    → get_elem? ys idx ≡ some y
+    → canonicalize res ≡ mul_add binary32 x y acc
+    → canonicalize res ≡ fir_mac_fma32 acc_spec (lane_f32 xs k) (lane_f32 ys k)
+fir_mac_fma32_step xs ys acc acc_spec x y res idx k eq_idx eq_acc gx gy eq_res =
+    let hx = elem_lane_f32 xs idx k x eq_idx gx in
+    let hy = elem_lane_f32 ys idx k y eq_idx gy in
+    let hc = fma-canon-c binary32 x y acc in
+    grind_qf only (eq_res, hc, eq_acc, hx, hy)
+
+-- ============================================================================
+-- Goal proofs for `dot_f64_opt`
+-- ============================================================================
+
+pub dot_f64_opt-vec16-preserved {𝓁} : dot_f64_opt-vec16-preserved-goal {𝓁}
+dot_f64_opt-vec16-preserved known =
+    let b = known.vec16.i / 16 in
+    let step_b : suc b ≡ known.i.result / 16 = omega in
+    let inv = known.vec16.invariant in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let h0 = λ (l : ℕ) (lt : l < 4). subst (λ m. clane_f64 known.fir_mac_fma_f64x4-acc0.result l ≡ dot16_lane_fma64 xs ys 0 l m) step_b
+        (simd_fma64_step xs ys known.vec16.acc0 known.load_f64x4-x0.result known.load_f64x4-y0.result known.fir_mac_fma_f64x4-acc0.result (dot16_lane_fma64 xs ys 0 l b) known.vec16.i (b * 16 + 0 * 4 + l) l lt omega (inv.2 l lt) (known.load_f64x4-x0.ensures.value l lt) (known.load_f64x4-y0.ensures.value l lt) (known.fir_mac_fma_f64x4-acc0.ensures.value l lt)) in
+    let h1 = λ (l : ℕ) (lt : l < 4). subst (λ m. clane_f64 known.fir_mac_fma_f64x4-acc1.result l ≡ dot16_lane_fma64 xs ys 1 l m) step_b
+        (simd_fma64_step xs ys known.vec16.acc1 known.load_f64x4-x1.result known.load_f64x4-y1.result known.fir_mac_fma_f64x4-acc1.result (dot16_lane_fma64 xs ys 1 l b) (known.vec16.i + 4) (b * 16 + 1 * 4 + l) l lt omega (inv.3 l lt) (known.load_f64x4-x1.ensures.value l lt) (known.load_f64x4-y1.ensures.value l lt) (known.fir_mac_fma_f64x4-acc1.ensures.value l lt)) in
+    let h2 = λ (l : ℕ) (lt : l < 4). subst (λ m. clane_f64 known.fir_mac_fma_f64x4-acc2.result l ≡ dot16_lane_fma64 xs ys 2 l m) step_b
+        (simd_fma64_step xs ys known.vec16.acc2 known.load_f64x4-x2.result known.load_f64x4-y2.result known.fir_mac_fma_f64x4-acc2.result (dot16_lane_fma64 xs ys 2 l b) (known.vec16.i + 8) (b * 16 + 2 * 4 + l) l lt omega (inv.4 l lt) (known.load_f64x4-x2.ensures.value l lt) (known.load_f64x4-y2.ensures.value l lt) (known.fir_mac_fma_f64x4-acc2.ensures.value l lt)) in
+    let h3 = λ (l : ℕ) (lt : l < 4). subst (λ m. clane_f64 known.fir_mac_fma_f64x4-acc3.result l ≡ dot16_lane_fma64 xs ys 3 l m) step_b
+        (simd_fma64_step xs ys known.vec16.acc3 known.load_f64x4-x3.result known.load_f64x4-y3.result known.fir_mac_fma_f64x4-acc3.result (dot16_lane_fma64 xs ys 3 l b) (known.vec16.i + 12) (b * 16 + 3 * 4 + l) l lt omega (inv.5 l lt) (known.load_f64x4-x3.ensures.value l lt) (known.load_f64x4-y3.ensures.value l lt) (known.fir_mac_fma_f64x4-acc3.ensures.value l lt)) in
+    (omega, omega, h0, h1, h2, h3)
+
+pub dot_f64_opt-vec4-init {𝓁} : dot_f64_opt-vec4-init-goal {𝓁}
+dot_f64_opt-vec4-init known =
+    let inv = known.vec16.invariant in
+    let b_eq : known.vec16.i / 16 ≡ known.args.n / 16 = omega in
+    let zero_r : zero ≡ (known.vec16.i - (known.args.n / 16) * 16) / 4 = omega in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let hlane = λ (l : ℕ) (lt : l < 4).
+        let s01 = simd_add64_cc known.vec16.acc0 known.vec16.acc1 known.add.result l known.add.ensures.value omega omega in
+        let s23 = simd_add64_cc known.vec16.acc2 known.vec16.acc3 known.add-2.result l known.add-2.ensures.value omega omega in
+        let sall = simd_add64_cc known.add.result known.add-2.result known.add-acc.result l known.add-acc.ensures.value omega omega in
+        let hm : clane_f64 known.add-acc.result l ≡ dot16_merged_lane_f64 xs ys (known.vec16.i / 16) l =
+            grind_qf only (sall, s01, s23, inv.2 l lt, inv.3 l lt, inv.4 l lt, inv.5 l lt) in
+        let hm_n = subst (λ m. clane_f64 known.add-acc.result l ≡ dot16_merged_lane_f64 xs ys m l) b_eq hm in
+        subst (λ r. clane_f64 known.add-acc.result l ≡ dot4_rem_lane_fma64 xs ys (known.args.n / 16) l r) zero_r hm_n in
+    (omega, omega, omega, hlane)
+
+pub dot_f64_opt-vec4-preserved {𝓁} : dot_f64_opt-vec4-preserved-goal {𝓁}
+dot_f64_opt-vec4-preserved known =
+    let b = known.args.n / 16 in
+    let r = (known.vec4.i - b * 16) / 4 in
+    let step_r : suc r ≡ (known.i.result - b * 16) / 4 = omega in
+    let inv = known.vec4.invariant in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let hlane = λ (l : ℕ) (lt : l < 4). subst (λ m. clane_f64 known.fir_mac_fma_f64x4-acc.result l ≡ dot4_rem_lane_fma64 xs ys b l m) step_r
+        (simd_fma64_step xs ys known.vec4.acc known.load_f64x4-xv.result known.load_f64x4-yv.result known.fir_mac_fma_f64x4-acc.result (dot4_rem_lane_fma64 xs ys b l r) known.vec4.i (b * 16 + r * 4 + l) l lt omega (inv.3 l lt) (known.load_f64x4-xv.ensures.value l lt) (known.load_f64x4-yv.ensures.value l lt) (known.fir_mac_fma_f64x4-acc.ensures.value l lt)) in
+    (omega, omega, omega, hlane)
+
+pub dot_f64_opt-tail-init {𝓁} : dot_f64_opt-tail-init-goal {𝓁}
+dot_f64_opt-tail-init known =
+    let b = known.args.n / 16 in
+    let r_old = (known.vec4.i - b * 16) / 4 in
+    let r_new = (known.args.n % 16) / 4 in
+    let r_eq : r_old ≡ r_new = omega in
+    let start = b * 16 + r_new * 4 in
+    let zero_k : zero ≡ known.vec4.i - start = omega in
+    let inv = known.vec4.invariant in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let l0 = elem_lane_f64 known.to_array-lanes.result 0 0 known.element-lanes.value omega known.element-lanes.is in
+    let l1 = elem_lane_f64 known.to_array-lanes.result 1 1 known.element-lanes-2.value omega known.element-lanes-2.is in
+    let l2 = elem_lane_f64 known.to_array-lanes.result 2 2 known.element-lanes-3.value omega known.element-lanes-3.is in
+    let l3 = elem_lane_f64 known.to_array-lanes.result 3 3 known.element-lanes-4.value omega known.element-lanes-4.is in
+    let hsum : canonicalize known.add64-sum.result ≡ dot_f64_hsum4 xs ys b r_old =
+        grind only
+            ( canon, known.to_array-lanes.ensures.value, l0, l1, l2, l3
+            , inv.3 0 omega, inv.3 1 omega, inv.3 2 omega, inv.3 3 omega
+            , known.add64.ensures.value, known.add64-2.ensures.value, known.add64-sum.ensures.value ) in
+    let hsum_n = subst (λ r. canonicalize known.add64-sum.result ≡ dot_f64_hsum4 xs ys b r) r_eq hsum in
+    let htail = subst (λ k. canonicalize known.add64-sum.result ≡ dot_tail_fma64 (dot_f64_hsum4 xs ys b r_new) xs ys start k) zero_k hsum_n in
+    (omega, omega, htail)
+
+pub dot_f64_opt-tail-preserved {𝓁} : dot_f64_opt-tail-preserved-goal {𝓁}
+dot_f64_opt-tail-preserved known =
+    let b = known.args.n / 16 in
+    let r = (known.args.n % 16) / 4 in
+    let start = b * 16 + r * 4 in
+    let k = known.tail.i - start in
+    let step_k : suc k ≡ known.i.result - start = omega in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let hstep = fir_mac_fma64_step xs ys known.tail.sum (dot_tail_fma64 (dot_f64_hsum4 xs ys b r) xs ys start k) known.element-xs.value known.element-ys.value known.fir_mac_fma64-sum.result known.tail.i (start + k) omega known.tail.invariant.2 known.element-xs.is known.element-ys.is known.fir_mac_fma64-sum.ensures.value in
+    let hfin = subst (λ m. canonicalize known.fir_mac_fma64-sum.result ≡ dot_tail_fma64 (dot_f64_hsum4 xs ys b r) xs ys start m) step_k hstep in
+    (omega, omega, hfin)
+
+-- ============================================================================
+-- Goal proofs for `dot_f32_opt`
+-- ============================================================================
+
+pub dot_f32_opt-vec32-preserved {𝓁} : dot_f32_opt-vec32-preserved-goal {𝓁}
+dot_f32_opt-vec32-preserved known =
+    let b = known.vec32.i / 32 in
+    let step_b : suc b ≡ known.i.result / 32 = omega in
+    let inv = known.vec32.invariant in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let h0 = λ (l : ℕ) (lt : l < 8). subst (λ m. clane_f32 known.fir_mac_fma_f32x8-acc0.result l ≡ dot32_lane_fma32 xs ys 0 l m) step_b
+        (simd_fma32_step xs ys known.vec32.acc0 known.load_f32x8-x0.result known.load_f32x8-y0.result known.fir_mac_fma_f32x8-acc0.result (dot32_lane_fma32 xs ys 0 l b) known.vec32.i (b * 32 + 0 * 8 + l) l lt omega (inv.2 l lt) (known.load_f32x8-x0.ensures.value l lt) (known.load_f32x8-y0.ensures.value l lt) (known.fir_mac_fma_f32x8-acc0.ensures.value l lt)) in
+    let h1 = λ (l : ℕ) (lt : l < 8). subst (λ m. clane_f32 known.fir_mac_fma_f32x8-acc1.result l ≡ dot32_lane_fma32 xs ys 1 l m) step_b
+        (simd_fma32_step xs ys known.vec32.acc1 known.load_f32x8-x1.result known.load_f32x8-y1.result known.fir_mac_fma_f32x8-acc1.result (dot32_lane_fma32 xs ys 1 l b) (known.vec32.i + 8) (b * 32 + 1 * 8 + l) l lt omega (inv.3 l lt) (known.load_f32x8-x1.ensures.value l lt) (known.load_f32x8-y1.ensures.value l lt) (known.fir_mac_fma_f32x8-acc1.ensures.value l lt)) in
+    let h2 = λ (l : ℕ) (lt : l < 8). subst (λ m. clane_f32 known.fir_mac_fma_f32x8-acc2.result l ≡ dot32_lane_fma32 xs ys 2 l m) step_b
+        (simd_fma32_step xs ys known.vec32.acc2 known.load_f32x8-x2.result known.load_f32x8-y2.result known.fir_mac_fma_f32x8-acc2.result (dot32_lane_fma32 xs ys 2 l b) (known.vec32.i + 16) (b * 32 + 2 * 8 + l) l lt omega (inv.4 l lt) (known.load_f32x8-x2.ensures.value l lt) (known.load_f32x8-y2.ensures.value l lt) (known.fir_mac_fma_f32x8-acc2.ensures.value l lt)) in
+    let h3 = λ (l : ℕ) (lt : l < 8). subst (λ m. clane_f32 known.fir_mac_fma_f32x8-acc3.result l ≡ dot32_lane_fma32 xs ys 3 l m) step_b
+        (simd_fma32_step xs ys known.vec32.acc3 known.load_f32x8-x3.result known.load_f32x8-y3.result known.fir_mac_fma_f32x8-acc3.result (dot32_lane_fma32 xs ys 3 l b) (known.vec32.i + 24) (b * 32 + 3 * 8 + l) l lt omega (inv.5 l lt) (known.load_f32x8-x3.ensures.value l lt) (known.load_f32x8-y3.ensures.value l lt) (known.fir_mac_fma_f32x8-acc3.ensures.value l lt)) in
+    (omega, omega, h0, h1, h2, h3)
+
+pub dot_f32_opt-vec8-init {𝓁} : dot_f32_opt-vec8-init-goal {𝓁}
+dot_f32_opt-vec8-init known =
+    let inv = known.vec32.invariant in
+    let b_eq : known.vec32.i / 32 ≡ known.args.n / 32 = omega in
+    let zero_r : zero ≡ (known.vec32.i - (known.args.n / 32) * 32) / 8 = omega in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let hlane = λ (l : ℕ) (lt : l < 8).
+        let s01 = simd_add_cc known.vec32.acc0 known.vec32.acc1 known.add.result l known.add.ensures.value omega omega in
+        let s23 = simd_add_cc known.vec32.acc2 known.vec32.acc3 known.add-2.result l known.add-2.ensures.value omega omega in
+        let sall = simd_add_cc known.add.result known.add-2.result known.add-acc.result l known.add-acc.ensures.value omega omega in
+        let hm : clane_f32 known.add-acc.result l ≡ dot32_merged_lane_f32 xs ys (known.vec32.i / 32) l =
+            grind_qf only (sall, s01, s23, inv.2 l lt, inv.3 l lt, inv.4 l lt, inv.5 l lt) in
+        let hm_n = subst (λ m. clane_f32 known.add-acc.result l ≡ dot32_merged_lane_f32 xs ys m l) b_eq hm in
+        subst (λ r. clane_f32 known.add-acc.result l ≡ dot8_rem_lane_fma32 xs ys (known.args.n / 32) l r) zero_r hm_n in
+    (omega, omega, omega, hlane)
+
+pub dot_f32_opt-tail-init {𝓁} : dot_f32_opt-tail-init-goal {𝓁}
+dot_f32_opt-tail-init known =
+    let b = known.args.n / 32 in
+    let r_old = (known.vec8.i - b * 32) / 8 in
+    let r_new = (known.args.n % 32) / 8 in
+    let r_eq : r_old ≡ r_new = omega in
+    let start = b * 32 + r_new * 8 in
+    let zero_k : zero ≡ known.vec8.i - start = omega in
+    let inv = known.vec8.invariant in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let l0 = elem_lane_f32 known.to_array-lanes.result 0 0 known.element-lanes.value omega known.element-lanes.is in
+    let l1 = elem_lane_f32 known.to_array-lanes.result 1 1 known.element-lanes-2.value omega known.element-lanes-2.is in
+    let l2 = elem_lane_f32 known.to_array-lanes.result 2 2 known.element-lanes-3.value omega known.element-lanes-3.is in
+    let l3 = elem_lane_f32 known.to_array-lanes.result 3 3 known.element-lanes-4.value omega known.element-lanes-4.is in
+    let l4 = elem_lane_f32 known.to_array-lanes.result 4 4 known.element-lanes-5.value omega known.element-lanes-5.is in
+    let l5 = elem_lane_f32 known.to_array-lanes.result 5 5 known.element-lanes-6.value omega known.element-lanes-6.is in
+    let l6 = elem_lane_f32 known.to_array-lanes.result 6 6 known.element-lanes-7.value omega known.element-lanes-7.is in
+    let l7 = elem_lane_f32 known.to_array-lanes.result 7 7 known.element-lanes-8.value omega known.element-lanes-8.is in
+    let hsum : canonicalize known.add32-sum.result ≡ dot_f32_hsum8 xs ys b r_old =
+        grind only
+            ( canon, known.to_array-lanes.ensures.value, l0, l1, l2, l3, l4, l5, l6, l7
+            , inv.3 0 omega, inv.3 1 omega, inv.3 2 omega, inv.3 3 omega
+            , inv.3 4 omega, inv.3 5 omega, inv.3 6 omega, inv.3 7 omega
+            , known.add32-s01.ensures.value, known.add32-s23.ensures.value
+            , known.add32-s45.ensures.value, known.add32-s67.ensures.value
+            , known.add32.ensures.value, known.add32-2.ensures.value, known.add32-sum.ensures.value ) in
+    let hsum_n = subst (λ r. canonicalize known.add32-sum.result ≡ dot_f32_hsum8 xs ys b r) r_eq hsum in
+    let htail = subst (λ k. canonicalize known.add32-sum.result ≡ dot_tail_fma32 (dot_f32_hsum8 xs ys b r_new) xs ys start k) zero_k hsum_n in
+    (omega, omega, htail)
+
+pub dot_f32_opt-tail-preserved {𝓁} : dot_f32_opt-tail-preserved-goal {𝓁}
+dot_f32_opt-tail-preserved known =
+    let b = known.args.n / 32 in
+    let r = (known.args.n % 32) / 8 in
+    let start = b * 32 + r * 8 in
+    let k = known.tail.i - start in
+    let step_k : suc k ≡ known.i.result - start = omega in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let hstep = fir_mac_fma32_step xs ys known.tail.sum (dot_tail_fma32 (dot_f32_hsum8 xs ys b r) xs ys start k) known.element-xs.value known.element-ys.value known.fir_mac_fma32-sum.result known.tail.i (start + k) omega known.tail.invariant.2 known.element-xs.is known.element-ys.is known.fir_mac_fma32-sum.ensures.value in
+    let hfin = subst (λ m. canonicalize known.fir_mac_fma32-sum.result ≡ dot_tail_fma32 (dot_f32_hsum8 xs ys b r) xs ys start m) step_k hstep in
+    (omega, omega, hfin)
+
+-- ============================================================================
+-- Regime C Theorem 1: Exact rational (ℚ) equivalence via `dsp_core.dot_4way_eq_seq_q`
+-- ============================================================================
+
+pub dot16_merged_eq_lane4_q :
+    (x y : ℕ → ℚ) (l b : ℕ)
+    → dot16_merged_lane_q x y b l ≡ dot_lane4_q x y l (b * 4)
+dot16_merged_eq_lane4_q x y l zero = ring (reify atom) unfold alike in tt
+dot16_merged_eq_lane4_q x y l (suc b) =
+    let ih = dot16_merged_eq_lane4_q x y l b in
+    let h0 : b * 16 + 0 * 4 + l ≡ b * 4 * 4 + l = omega in
+    let h1 : b * 16 + 1 * 4 + l ≡ suc (b * 4) * 4 + l = omega in
+    let h2 : b * 16 + 2 * 4 + l ≡ suc (suc (b * 4)) * 4 + l = omega in
+    let h3 : b * 16 + 3 * 4 + l ≡ suc (suc (suc (b * 4))) * 4 + l = omega in
+    let h4 : suc b * 4 ≡ suc (suc (suc (suc (b * 4)))) = omega in
+    let step =
+        dot_4way_assoc_q
+          (dot16_lane_q x y 0 l b) (dot16_lane_q x y 1 l b)
+          (dot16_lane_q x y 2 l b) (dot16_lane_q x y 3 l b)
+          (x (b * 16 + 0 * 4 + l) *ℚ y (b * 16 + 0 * 4 + l))
+          (x (b * 16 + 1 * 4 + l) *ℚ y (b * 16 + 1 * 4 + l))
+          (x (b * 16 + 2 * 4 + l) *ℚ y (b * 16 + 2 * 4 + l))
+          (x (b * 16 + 3 * 4 + l) *ℚ y (b * 16 + 3 * 4 + l)) in
+    step
+    ∙ ap (λ acc. (((acc
+                    +ℚ x (b * 16 + 0 * 4 + l) *ℚ y (b * 16 + 0 * 4 + l))
+                   +ℚ x (b * 16 + 1 * 4 + l) *ℚ y (b * 16 + 1 * 4 + l))
+                  +ℚ x (b * 16 + 2 * 4 + l) *ℚ y (b * 16 + 2 * 4 + l))
+                 +ℚ x (b * 16 + 3 * 4 + l) *ℚ y (b * 16 + 3 * 4 + l)) ih
+    ∙ (λ j. (((dot_lane4_q x y l (b * 4)
+               +ℚ x (h0 j) *ℚ y (h0 j))
+              +ℚ x (h1 j) *ℚ y (h1 j))
+             +ℚ x (h2 j) *ℚ y (h2 j))
+            +ℚ x (h3 j) *ℚ y (h3 j))
+    ∙ sym (ap (dot_lane4_q x y l) h4)
+
+pub dot4_rem_eq_lane4_q :
+    (x y : ℕ → ℚ) (b l r : ℕ)
+    → dot4_rem_lane_q x y b l r ≡ dot_lane4_q x y l (b * 4 + r)
+dot4_rem_eq_lane4_q x y b l zero =
+    let h : b * 4 ≡ b * 4 + 0 = omega in
+    dot16_merged_eq_lane4_q x y l b ∙ ap (dot_lane4_q x y l) h
+dot4_rem_eq_lane4_q x y b l (suc r) =
+    let ih = dot4_rem_eq_lane4_q x y b l r in
+    let idx : b * 16 + r * 4 + l ≡ (b * 4 + r) * 4 + l = omega in
+    let h : suc (b * 4 + r) ≡ b * 4 + suc r = omega in
+    ap (λ acc. acc +ℚ x (b * 16 + r * 4 + l) *ℚ y (b * 16 + r * 4 + l)) ih
+    ∙ (λ j. dot_lane4_q x y l (b * 4 + r) +ℚ x (idx j) *ℚ y (idx j))
+    ∙ ap (dot_lane4_q x y l) h
+
+pub dot_f64_opt_eq_seq_q :
+    (x y : ℕ → ℚ) (n : ℕ)
+    → let b = n / 16 in
+      let r = (n % 16) / 4 in
+      let t = (n % 16) % 4 in
+      let hsum =
+          (dot4_rem_lane_q x y b 0 r +ℚ dot4_rem_lane_q x y b 1 r)
+          +ℚ (dot4_rem_lane_q x y b 2 r +ℚ dot4_rem_lane_q x y b 3 r) in
+      dot_tail_q hsum x y (b * 16 + r * 4) t ≡ dot_seq_q x y n
+dot_f64_opt_eq_seq_q x y n =
+    let b = n / 16 in
+    let r = (n % 16) / 4 in
+    let t = (n % 16) % 4 in
+    let k = b * 4 + r in
+    let h0 = dot4_rem_eq_lane4_q x y b 0 r in
+    let h1 = dot4_rem_eq_lane4_q x y b 1 r in
+    let h2 = dot4_rem_eq_lane4_q x y b 2 r in
+    let h3 = dot4_rem_eq_lane4_q x y b 3 r in
+    let merge : ((dot4_rem_lane_q x y b 0 r +ℚ dot4_rem_lane_q x y b 1 r)
+                 +ℚ (dot4_rem_lane_q x y b 2 r +ℚ dot4_rem_lane_q x y b 3 r))
+                ≡ dot_seq_q x y (k * 4) =
+        (λ j. (h0 j +ℚ h1 j) +ℚ (h2 j +ℚ h3 j))
+        ∙ dot_4way_eq_seq_q x y k in
+    let hs : k * 4 ≡ b * 16 + r * 4 = omega in
+    let hn : (b * 16 + r * 4) + t ≡ n = omega in
+    ap (λ acc. dot_tail_q acc x y (b * 16 + r * 4) t) (merge ∙ ap (dot_seq_q x y) hs)
+    ∙ dot_tail_eq_seq_q x y (b * 16 + r * 4) t
+    ∙ ap (dot_seq_q x y) hn
+
+-- ============================================================================
+-- Regime C Theorem 2: Forward rounding-error bounds via `Near` & `Estimate`
+-- ============================================================================
+
+mod _ where
+  unfolding follows
+
+  pub dot4_fma64_near :
+      (a0 a1 a2 a3 b0 b1 b2 b3 : Float) (s t : ℝ)
+      → IsFinite a0 → IsFinite a1 → IsFinite a2 → IsFinite a3
+      → IsFinite b0 → IsFinite b1 → IsFinite b2 → IsFinite b3
+      → (real a0 ≤± s) × (real a1 ≤± s) × (real a2 ≤± s) × (real a3 ≤± s)
+      → (real b0 ≤± t) × (real b1 ≤± t) × (real b2 ≤± t) × (real b3 ≤± t)
+      → (tiny ≤ℝ s *ℝ t) × (whole 4 *ℝ (s *ℝ t) ≤ℝ huge)
+      → Near (whole 4 *ℝ (s *ℝ t)) (whole 10 *ℝ ulp binary64 *ℝ (s *ℝ t))
+          (dot4_fma64 a0 a1 a2 a3 b0 b1 b2 b3)
+          (((real a0 *ℝ real b0 +ℝ real a1 *ℝ real b1) +ℝ real a2 *ℝ real b2) +ℝ real a3 *ℝ real b3)
+  dot4_fma64_near a0 a1 a2 a3 b0 b1 b2 b3 s t fa0 fa1 fa2 fa3 fb0 fb1 fb2 fb3 ba bb range =
+      let est = add_product binary64
+          (given (Near-self s a3 fa3 ba.3))
+          (given (Near-self t b3 fb3 bb.3))
+          (add_product binary64
+            (given (Near-self s a2 fa2 ba.2))
+            (given (Near-self t b2 fb2 bb.2))
+            (add_product binary64
+              (given (Near-self s a1 fa1 ba.1))
+              (given (Near-self t b1 fb1 bb.1))
+              (est_mul binary64
+                (given (Near-self s a0 fa0 ba.0))
+                (given (Near-self t b0 fb0 bb.0))))) in
+      check est (linear (ba.0 & ba.1 & ba.2 & ba.3 & bb.0 & bb.1 & bb.2 & bb.3 & range) (reify ratom))
+
+  pub dot4_fma64_canon_near :
+      (res a0 a1 a2 a3 b0 b1 b2 b3 : Float) (s t : ℝ)
+      → canonicalize res ≡ dot4_fma64 a0 a1 a2 a3 b0 b1 b2 b3
+      → IsFinite a0 → IsFinite a1 → IsFinite a2 → IsFinite a3
+      → IsFinite b0 → IsFinite b1 → IsFinite b2 → IsFinite b3
+      → (real a0 ≤± s) × (real a1 ≤± s) × (real a2 ≤± s) × (real a3 ≤± s)
+      → (real b0 ≤± t) × (real b1 ≤± t) × (real b2 ≤± t) × (real b3 ≤± t)
+      → (tiny ≤ℝ s *ℝ t) × (whole 4 *ℝ (s *ℝ t) ≤ℝ huge)
+      → Near (whole 4 *ℝ (s *ℝ t)) (whole 10 *ℝ ulp binary64 *ℝ (s *ℝ t))
+          res
+          (((real a0 *ℝ real b0 +ℝ real a1 *ℝ real b1) +ℝ real a2 *ℝ real b2) +ℝ real a3 *ℝ real b3)
+  dot4_fma64_canon_near res a0 a1 a2 a3 b0 b1 b2 b3 s t eq fa0 fa1 fa2 fa3 fb0 fb1 fb2 fb3 ba bb range =
+      Near-of-canon eq (dot4_fma64_near a0 a1 a2 a3 b0 b1 b2 b3 s t fa0 fa1 fa2 fa3 fb0 fb1 fb2 fb3 ba bb range)
+
+  pub hsum4_f64_near :
+      (l0 l1 l2 l3 : Float) (x0 x1 x2 x3 s e : ℝ)
+      → Near s e l0 x0 → Near s e l1 x1 → Near s e l2 x2 → Near s e l3 x3
+      → (whole 16 *ℝ e +ℝ tiny ≤ℝ s) × (whole 4 *ℝ s ≤ℝ huge)
+      → Near (whole 4 *ℝ s) (whole 4 *ℝ e +ℝ whole 8 *ℝ ulp binary64 *ℝ s)
+          (add binary64 (add binary64 l0 l1) (add binary64 l2 l3))
+          ((x0 +ℝ x1) +ℝ (x2 +ℝ x3))
+  hsum4_f64_near l0 l1 l2 l3 x0 x1 x2 x3 s e h0 h1 h2 h3 range =
+      let est = est_add binary64
+          (est_add binary64 (given h0) (given h1))
+          (est_add binary64 (given h2) (given h3)) in
+      check est (linear (h0.1 & h1.1 & h2.1 & h3.1 & range) (reify ratom))

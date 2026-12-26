@@ -1,0 +1,40 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge exporting proved `ndarray_base` (scalar 8-way unrolled) and
+//! `ndarray_opt` (AVX2+FMA 4-way `f64x4` / `f32x8`) dot product kernels.
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ndarray_rattle_dot_f64_base(xs: &[f64], ys: &[f64], n: usize) -> f64
+    requires { (n ≤ length xs.now) × (n ≤ length ys.now) }
+{
+    ndarray_base::dot_f64_base(xs, ys, n)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ndarray_rattle_dot_f32_base(xs: &[f32], ys: &[f32], n: usize) -> f32
+    requires { (n ≤ length xs.now) × (n ≤ length ys.now) }
+{
+    ndarray_base::dot_f32_base(xs, ys, n)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ndarray_rattle_dot_f64_opt(xs: &[f64], ys: &[f64], n: usize) -> f64
+    requires { (n ≤ length xs.now) × (n ≤ length ys.now) }
+{
+    ndarray_opt::dot_f64_opt(xs, ys, n)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ndarray_rattle_dot4_f64_opt(xs: &[f64], ys: &[f64]) -> f64
+    requires { (4 ≤ length xs.now) × (4 ≤ length ys.now) }
+{
+    ndarray_opt::dot4_f64_opt(xs, ys)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ndarray_rattle_dot_f32_opt(xs: &[f32], ys: &[f32], n: usize) -> f32
+    requires { (n ≤ length xs.now) × (n ≤ length ys.now) }
+{
+    ndarray_opt::dot_f32_opt(xs, ys, n)
+}

@@ -1,0 +1,55 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌/◌, ◌≤◌
+from Rattle.ndarray_base.crate.given use dot_f32_base-given, dot_f64_base-given
+from Rattle.ndarray_base.specs use
+    dot8_lane_f32, dot8_lane_f64, dot8_reduce_f32, dot8_reduce_f64, dot_tail_f32, dot_tail_f64
+from RattleIeee.Float use canonicalize
+from std.Path use ◌≡◌
+
+abbrev pub dot_f64_base {𝓁} : dot_f64_base-given {𝓁, _}
+dot_f64_base = record {
+  unroll = λ now.
+    let b = now.i / 8 in
+    (now.i ≤ now.n)
+    × (now.i ≡ b * 8)
+    × (canonicalize now.p0 ≡ dot8_lane_f64 now.xs.now now.ys.now 0 b)
+    × (canonicalize now.p1 ≡ dot8_lane_f64 now.xs.now now.ys.now 1 b)
+    × (canonicalize now.p2 ≡ dot8_lane_f64 now.xs.now now.ys.now 2 b)
+    × (canonicalize now.p3 ≡ dot8_lane_f64 now.xs.now now.ys.now 3 b)
+    × (canonicalize now.p4 ≡ dot8_lane_f64 now.xs.now now.ys.now 4 b)
+    × (canonicalize now.p5 ≡ dot8_lane_f64 now.xs.now now.ys.now 5 b)
+    × (canonicalize now.p6 ≡ dot8_lane_f64 now.xs.now now.ys.now 6 b)
+    × (canonicalize now.p7 ≡ dot8_lane_f64 now.xs.now now.ys.now 7 b);
+  unroll-measure = λ now. now.n - now.i;
+  tail = λ now.
+    let b = now.n / 8 in
+    (b * 8 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (canonicalize now.sum ≡ dot_tail_f64 (dot8_reduce_f64 now.xs.now now.ys.now b) now.xs.now now.ys.now (b * 8) (now.i - b * 8));
+  tail-measure = λ now. now.n - now.i;
+}
+
+abbrev pub dot_f32_base {𝓁} : dot_f32_base-given {𝓁, _}
+dot_f32_base = record {
+  unroll = λ now.
+    let b = now.i / 8 in
+    (now.i ≤ now.n)
+    × (now.i ≡ b * 8)
+    × (canonicalize now.p0 ≡ dot8_lane_f32 now.xs.now now.ys.now 0 b)
+    × (canonicalize now.p1 ≡ dot8_lane_f32 now.xs.now now.ys.now 1 b)
+    × (canonicalize now.p2 ≡ dot8_lane_f32 now.xs.now now.ys.now 2 b)
+    × (canonicalize now.p3 ≡ dot8_lane_f32 now.xs.now now.ys.now 3 b)
+    × (canonicalize now.p4 ≡ dot8_lane_f32 now.xs.now now.ys.now 4 b)
+    × (canonicalize now.p5 ≡ dot8_lane_f32 now.xs.now now.ys.now 5 b)
+    × (canonicalize now.p6 ≡ dot8_lane_f32 now.xs.now now.ys.now 6 b)
+    × (canonicalize now.p7 ≡ dot8_lane_f32 now.xs.now now.ys.now 7 b);
+  unroll-measure = λ now. now.n - now.i;
+  tail = λ now.
+    let b = now.n / 8 in
+    (b * 8 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (canonicalize now.sum ≡ dot_tail_f32 (dot8_reduce_f32 now.xs.now now.ys.now b) now.xs.now now.ys.now (b * 8) (now.i - b * 8));
+  tail-measure = λ now. now.n - now.i;
+}
