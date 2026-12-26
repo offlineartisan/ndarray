@@ -1,0 +1,1 @@
+perf: dispatch f32/f64 unrolled_dot to AVX2+FMA on x86/x86_64
